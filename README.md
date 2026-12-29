@@ -15,6 +15,8 @@ A terminal UI client for [TIDAL](https://tidal.com), built with Python. Browse y
 
 ## Recent Updates
 
+**Ride the Tide works again** – since 1 December 2026, Last.fm only lets an API key read data if the key's owner has a Pro subscription, which left Ride the Tide empty for most people. It now uses TIDAL's similar artists when Last.fm isn't available, starting from the artists you play most, so it works with just your TIDAL login. Track radio and Genre Radio also fall back to TIDAL instead of coming up empty. If you have Last.fm Pro, you'll still get the Last.fm recommendations. Orbit and new Listening Journey data need Pro for now, and scrobbling still works without it.
+
 **Added playlists and crash cleanup** – Library → My Playlists now shows playlists you've added from TIDAL or other users, not just the ones you created. Added playlists get a small label after the track count: "by TIDAL", "by" plus the artist's name, or just "added". If low-tide crashes, the temporary files it writes for hi-res streams are now cleaned up the next time it starts. There's also a test suite now, and it runs on every change. Thanks to @Ritsj for all four PRs.
 
 **Orbit** – a new way to explore similar artists. Pick Orbit from the sidebar (or press `O` on any artist page) and you get one artist in the middle with their closest Last.fm matches around them. The more similar an artist is, the nearer they sit, and anyone you've already played is highlighted. Arrow keys move around the ring, Enter puts the selected artist in the middle, and Backspace steps back along your trail, so you can wander out from something familiar one hop at a time. `o` opens an artist's page and `R` starts a radio from them. The Adventure Dial works here too, and Orbit needs Last.fm to be configured.
@@ -47,15 +49,15 @@ A terminal UI client for [TIDAL](https://tidal.com), built with Python. Browse y
 - Stream quality from 96 kbps AAC up to Hi-Res Lossless (TIDAL MAX)
 
 ### Discovery and radio
-- **Track radio** – press `R` on any track to build a 25-track radio seeded from that track using Last.fm similarity data, artist tag matching, and your play history
-- **Genre Radio** – browse TIDAL's curated genre catalogue or type any Last.fm tag (e.g. `shoegaze`, `drum and bass`) to build a genre playlist
-- **Ride the Tide** – personalised recommendations from the sidebar, built from your overall listening history across TIDAL, Last.fm and Spotify, with no seed track needed
+- **Track radio** – press `R` on any track to build a 25-track radio seeded from that track using Last.fm similarity data, artist tag matching, and your play history. Without Last.fm Pro, it plays other tracks by the same artist
+- **Genre Radio** – browse TIDAL's curated genre catalogue or type any Last.fm tag (e.g. `shoegaze`, `drum and bass`) to build a genre playlist. Without Last.fm Pro, it searches TIDAL for the genre instead
+- **Ride the Tide** – personalised recommendations from the sidebar, built from your overall listening history across TIDAL, Last.fm and Spotify, with no seed track needed. Uses Last.fm similarity data if you have Pro, and TIDAL's similar artists if not
 - **Adventure Dial** – press `D` in any radio or genre screen to set how far recommendations stray from what you already know:
   - *Essential* – close matches only, using a high similarity threshold and lighter novelty weighting
   - *Balanced* – the default, with a moderate pool of similar artists and standard novelty weighting
   - *Adventurous* – a wider pool of similar artists and stronger novelty weighting, so more of what comes up is stuff you've rarely or never heard
-- **Orbit** – a map of similar artists around one artist in the middle, with nearer meaning more similar. Enter re-centres on the selected artist so you can walk outward hop by hop; `o` opens their page and `R` starts a radio. Needs Last.fm
-- All radio modes work without Last.fm using play count data alone, with a prompt to configure it for richer results
+- **Orbit** – a map of similar artists around one artist in the middle, with nearer meaning more similar. Enter re-centres on the selected artist so you can walk outward hop by hop; `o` opens their page and `R` starts a radio. Needs Last.fm Pro
+- All radio modes work without Last.fm, using TIDAL and your play counts
 
 ### Library and browsing
 - Browse playlists, mixes, and TIDAL's For You recommendations
@@ -71,7 +73,7 @@ A terminal UI client for [TIDAL](https://tidal.com), built with Python. Browse y
 - Top 25 artists by total scrobbles shown; scroll left/right through time
 - Press `G` to toggle between per-artist and absolute scale
 - Press `Enter` on an artist to open their page; press `R` to start a radio from them
-- Requires Last.fm to be configured (see [Configuration](#configuration))
+- Requires Last.fm to be configured (see [Configuration](#configuration)), and Last.fm Pro to fetch new history
 
 ### Queue
 - Add tracks to the queue without interrupting playback. Press `a` on any track to add it, or `A` to add the entire album, playlist, or favourites list
@@ -203,7 +205,7 @@ Press `s` to cycle through four modes. The active mode is shown in the now-playi
 Shuffle modes are driven by a local play count store at `~/.config/low-tide/playcounts.json`, built from three sources:
 
 - **Local scrobbles** – incremented automatically each time you listen past 50% of a track
-- **Last.fm** – if Last.fm is configured, your all-time top tracks are synced at startup
+- **Last.fm** – if Last.fm is configured and you have Pro, your all-time top tracks are synced at startup
 - **Spotify import** – if you're moving from Spotify, run:
 
 ```bash
@@ -247,7 +249,7 @@ Create `~/.config/low-tide/config.json` to override defaults:
 
 ![EQ themes](assets/eq_themes.png)
 
-To enable Last.fm scrobbling, add a `lastfm` block. Get an API key at [last.fm/api](https://www.last.fm/api/account/create). `password_hash` is the MD5 hash of your password. Generate it with `python3 -c "import hashlib; print(hashlib.md5('yourpassword'.encode()).hexdigest())"`.
+To enable Last.fm scrobbling, add a `lastfm` block. Scrobbling is free, but everything that reads from Last.fm (its recommendations, Orbit, Listening Journey and play count sync) needs the owner of the API key to have [Last.fm Pro](https://www.last.fm/pro). Get an API key at [last.fm/api](https://www.last.fm/api/account/create). `password_hash` is the MD5 hash of your password. Generate it with `python3 -c "import hashlib; print(hashlib.md5('yourpassword'.encode()).hexdigest())"`.
 
 ```json
 {
