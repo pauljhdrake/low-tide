@@ -80,7 +80,10 @@ class ScrobbleStore:
         import pylast
 
         now = int(time.time())
-        time_from = self._fetched_at if self._fetched_at else now - _TWO_YEARS
+        # Go back to the last scrobble we have if that's earlier than the last
+        # fetch: failed fetches used to be recorded as done, leaving gaps.
+        latest = max((t for _, t in self._scrobbles), default=0)
+        time_from = min(self._fetched_at, latest + 1) if latest else now - _TWO_YEARS
 
         try:
             user = pylast.User(username, network)
@@ -94,6 +97,7 @@ class ScrobbleStore:
             log.warning("scrobble store: fetch failed: %s", e)
             return 0
 
+        complete = True
         new: list[tuple[str, int]] = []
         try:
             for item in raw:
@@ -108,6 +112,12 @@ class ScrobbleStore:
                     on_progress(len(new))
         except Exception as e:
             log.warning("scrobble store: iteration failed after %d entries: %s", len(new), e)
+            complete = False
+
+        if not complete:
+            # Entries arrive newest first, so keeping some would hide the gap
+            # below them. Leave everything as it was and fetch it all next time.
+            return 0
 
         if new:
             existing = [(a, t) for a, t in self._scrobbles if t < time_from]

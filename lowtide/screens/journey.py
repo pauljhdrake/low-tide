@@ -239,6 +239,10 @@ class JourneyScreen(Widget):
         text-style: bold;
         margin-bottom: 1;
     }
+    JourneyScreen #journey-note {
+        color: $warning;
+        display: none;
+    }
     JourneyScreen #journey-status {
         height: 1;
         color: $text-muted;
@@ -249,6 +253,7 @@ class JourneyScreen(Widget):
     def compose(self) -> ComposeResult:
         yield Label("Listening Journey", id="journey-heading")
         yield HeatmapCanvas(id="journey-canvas")
+        yield Label("", id="journey-note")
         yield Label("", id="journey-status")
 
     def on_mount(self) -> None:
@@ -276,6 +281,9 @@ class JourneyScreen(Widget):
             return
 
         if store.is_empty:
+            if self.app.recommender.lastfm_needs_pro():
+                self.app.call_from_thread(self._show_pro_note)
+                return
             self.app.call_from_thread(
                 lambda: self.query_one("#journey-status", Label).update(
                     "[dim]Fetching scrobble history… (first run, may take a moment)[/dim]"
@@ -309,10 +317,23 @@ class JourneyScreen(Widget):
 
     @work(thread=True)
     def _sync_new(self, username: str) -> None:
+        if self.app.recommender.lastfm_needs_pro():
+            self.app.call_from_thread(self._show_pro_note)
+            return
         n = self.app._scrobble_store.sync(self.app.recommender._network, username)
         if n:
             log.debug("journey: incremental sync added %d scrobbles", n)
             self.app.call_from_thread(self._build_heatmap)
+
+    def _show_pro_note(self) -> None:
+        scrobbles = self.app._scrobble_store.scrobbles
+        text = "Last.fm now needs a Pro subscription to fetch your listening history."
+        if scrobbles:
+            last = datetime.datetime.fromtimestamp(max(t for _, t in scrobbles))
+            text += f" Showing what was saved up to {last.day} {calendar.month_abbr[last.month]} {last.year}."
+        note = self.query_one("#journey-note", Label)
+        note.update(f"⚡ {text}")
+        note.display = True
 
     def _build_heatmap(self) -> None:
         scrobbles = self.app._scrobble_store.scrobbles
