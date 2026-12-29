@@ -333,6 +333,9 @@ class TidalClient:
     def get_artist_top_tracks(self, artist, limit: int = 20) -> list:
         return self._api_call(artist.get_top_tracks, limit=limit)
 
+    def get_similar_artists(self, artist) -> list:
+        return self._api_call(artist.get_similar)
+
     def get_artist_ep_singles(self, artist) -> list:
         return self._api_call(artist.get_ep_singles)
 

@@ -13,9 +13,18 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _LASTFM_NUDGE = (
-    "Tip: configure Last.fm in config.json for similarity-based recommendations. "
+    "Tip: if you have Last.fm Pro, add it in config.json for recommendations based on Last.fm data. "
     "See github.com/pauljhdrake/low-tide for setup instructions."
 )
+
+_LASTFM_PRO_NUDGE = (
+    "Last.fm now needs a Pro subscription for recommendations, "
+    "so these come from TIDAL instead."
+)
+
+# Last.fm error code: the API key's owner has no Pro subscription. Since
+# December 2026 this covers every read method; scrobbling is exempt.
+_LASTFM_PRO_REQUIRED = "33"
 
 # How much a matching mood tag boosts a candidate's score
 _TAG_BOOST = 0.3
@@ -59,10 +68,31 @@ class Recommender:
         self._client = client
         self._similar_cache: dict[str, list[tuple[str, float]]] = {}
         self._similar_lock = threading.Lock()
+        self._lastfm_refused: bool | None = None  # None until checked
 
     @property
     def has_lastfm(self) -> bool:
         return self._network is not None
+
+    def _fallback_nudge(self) -> str | None:
+        """Why Last.fm can't be used for recommendations, or None if it can.
+
+        The Last.fm builders skip over individual failures, so without this
+        check a refused API key looks like an empty result.
+        """
+        if not self.has_lastfm:
+            return _LASTFM_NUDGE
+        if self._lastfm_refused is None:
+            try:
+                self._network.get_artist("Radiohead").get_similar(limit=1)
+                self._lastfm_refused = False
+            except Exception as e:
+                if str(getattr(e, "status", "")) != _LASTFM_PRO_REQUIRED:
+                    log.debug("Last.fm check failed: %s", e)
+                    return None  # may be temporary, so check again next time
+                log.warning("Last.fm refused the API key: %s", e)
+                self._lastfm_refused = True
+        return _LASTFM_PRO_NUDGE if self._lastfm_refused else None
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -120,9 +150,10 @@ class Recommender:
         Contextual radio seeded from a specific track.
         Returns (tidal_tracks, nudge_message_or_None).
         """
-        if self.has_lastfm:
+        nudge = self._fallback_nudge()
+        if nudge is None:
             return self._lastfm_track_radio(track, n, mode), None
-        return self._fallback_track_radio(track, n), _LASTFM_NUDGE
+        return self._fallback_track_radio(track, n), nudge
 
     def build_ride_the_tide(
         self, n: int = 25, mode: DiscoveryMode = DiscoveryMode.BALANCED
@@ -131,9 +162,10 @@ class Recommender:
         General recommendations based on overall listening history.
         Returns (tidal_tracks, nudge_message_or_None).
         """
-        if self.has_lastfm:
+        nudge = self._fallback_nudge()
+        if nudge is None:
             return self._lastfm_ride_the_tide(n, mode), None
-        return self._fallback_ride_the_tide(n), _LASTFM_NUDGE
+        return self._fallback_ride_the_tide(n, mode), nudge
 
     def build_genre_playlist(
         self, genre: str, n: int = 20, mode: DiscoveryMode = DiscoveryMode.BALANCED
@@ -142,9 +174,10 @@ class Recommender:
         Build a playlist for a given Last.fm tag/genre.
         Returns (tidal_tracks, nudge_message_or_None).
         """
-        if self.has_lastfm:
+        nudge = self._fallback_nudge()
+        if nudge is None:
             return self._lastfm_genre_playlist(genre, n, mode), None
-        return self._fallback_genre_playlist(genre, n), _LASTFM_NUDGE
+        return self._fallback_genre_playlist(genre, n), nudge
 
     # ── Last.fm: genre playlist ───────────────────────────────────────────
 
@@ -255,7 +288,7 @@ class Recommender:
             except Exception as e:
                 log.debug("ride the tide: Last.fm top artists failed: %s", e)
         if not top_artists:
-            return self._fallback_ride_the_tide(n)
+            return self._fallback_ride_the_tide(n, mode)
 
         # Build a mood tag profile from the user's top 3 artists
         seed_tags: set[str] = set()
@@ -359,13 +392,80 @@ class Recommender:
             log.debug("fallback track radio failed: %s", e)
             return []
 
-    def _fallback_ride_the_tide(self, n: int) -> list:
-        """Without Last.fm: surface less-heard tracks from your most-played artists.
-        Falls back to a shuffled sample of TIDAL favourites on a cold start."""
-        top_artists = self._store.top_artists(limit=5)
+    def _fallback_ride_the_tide(self, n: int, mode: DiscoveryMode) -> list:
+        """Without Last.fm: top tracks from artists TIDAL considers similar to
+        your most-played ones. If that finds nothing, less-heard tracks from
+        the most-played artists themselves; on a cold start, a shuffled sample
+        of TIDAL favourites."""
+        top_artists = self._store.top_artists(limit=10)
         if not top_artists:
             return self._fallback_from_favourites(n)
+        return (
+            self._tidal_similar_tracks(top_artists, n, mode)
+            or self._less_heard_tracks(top_artists[:5], n)
+        )
 
+    def _find_tidal_artist(self, name: str):
+        """The TIDAL artist called name, else the closest search result."""
+        artists = self._client.search(name, limit=10).get("artists") or []
+        for artist in artists:
+            if (getattr(artist, "name", "") or "").lower() == name.lower():
+                return artist
+        return artists[0] if artists else None
+
+    def _tidal_similar_tracks(
+        self, top_artists: list[tuple[str, int]], n: int, mode: DiscoveryMode
+    ) -> list:
+        p = _MODE_PARAMS[mode]
+        seeds = {name.lower() for name, _ in top_artists}
+
+        # TIDAL ranks similar artists but gives no match value, so score by
+        # rank. Artists similar to several of the seeds add up.
+        scores: dict[int, float] = {}
+        artists: dict[int, object] = {}
+        for artist_name, artist_plays in top_artists:
+            familiarity_penalty = 1.0 / (1.0 + math.log1p(artist_plays / 10))
+            try:
+                seed = self._find_tidal_artist(artist_name)
+                if seed is None:
+                    continue
+                similar = self._client.get_similar_artists(seed)
+            except Exception as e:
+                log.debug("ride the tide: TIDAL similar failed for %s: %s", artist_name, e)
+                continue
+            if mode == DiscoveryMode.ADVENTUROUS:
+                similar = similar[5:] or similar  # skip the obvious neighbours
+            similar = similar[:p["artist_limit"]]
+            for rank, artist in enumerate(similar):
+                if (getattr(artist, "name", "") or "").lower() in seeds:
+                    continue
+                artists[artist.id] = artist
+                scores[artist.id] = (
+                    scores.get(artist.id, 0.0)
+                    + familiarity_penalty * (1.0 - rank / len(similar))
+                )
+
+        # Each artist costs a request, so stop once there are twice as many
+        # candidates as needed, which leaves novelty some room to choose.
+        candidates: dict[int, tuple[object, float]] = {}
+        for artist_id in sorted(scores, key=lambda i: -scores[i]):
+            if len(candidates) >= n * 2:
+                break
+            try:
+                tracks = self._client.get_artist_top_tracks(
+                    artists[artist_id], limit=p["top_tracks"]
+                )
+            except Exception as e:
+                log.debug("ride the tide: TIDAL top tracks failed: %s", e)
+                continue
+            for t in tracks:
+                novelty = _novelty(self._store.get(t)) ** p["novelty_mul"]
+                candidates.setdefault(t.id, (t, scores[artist_id] * novelty))
+
+        ranked = sorted(candidates.values(), key=lambda c: -c[1])
+        return [t for t, _ in ranked[:n]]
+
+    def _less_heard_tracks(self, top_artists: list[tuple[str, int]], n: int) -> list:
         results = []
         for artist_name, _ in top_artists:
             if len(results) >= n:
