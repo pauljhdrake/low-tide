@@ -74,14 +74,16 @@ class Recommender:
     def has_lastfm(self) -> bool:
         return self._network is not None
 
-    def _fallback_nudge(self) -> str | None:
-        """Why Last.fm can't be used for recommendations, or None if it can.
+    def lastfm_needs_pro(self) -> bool:
+        """Whether Last.fm refuses reads because the API key's owner has no Pro
+        subscription. Blocks on a request until there is a definite answer,
+        which is then kept until restart.
 
-        The Last.fm builders skip over individual failures, so without this
-        check a refused API key looks like an empty result.
+        Callers skip over individual Last.fm failures, so without this check a
+        refused API key looks like an empty result.
         """
         if not self.has_lastfm:
-            return _LASTFM_NUDGE
+            return False
         if self._lastfm_refused is None:
             try:
                 self._network.get_artist("Radiohead").get_similar(limit=1)
@@ -89,10 +91,20 @@ class Recommender:
             except Exception as e:
                 if str(getattr(e, "status", "")) != _LASTFM_PRO_REQUIRED:
                     log.debug("Last.fm check failed: %s", e)
-                    return None  # may be temporary, so check again next time
+                    return False  # may be temporary, so check again next time
                 log.warning("Last.fm refused the API key: %s", e)
                 self._lastfm_refused = True
-        return _LASTFM_PRO_NUDGE if self._lastfm_refused else None
+        return self._lastfm_refused
+
+    def uses_lastfm(self) -> bool:
+        """Whether recommendations come from Last.fm rather than TIDAL."""
+        return self.has_lastfm and not self.lastfm_needs_pro()
+
+    def _fallback_nudge(self) -> str | None:
+        """Why Last.fm can't be used for recommendations, or None if it can."""
+        if not self.has_lastfm:
+            return _LASTFM_NUDGE
+        return _LASTFM_PRO_NUDGE if self.lastfm_needs_pro() else None
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -100,23 +112,32 @@ class Recommender:
         self, artist_name: str, mode: DiscoveryMode = DiscoveryMode.BALANCED
     ) -> list[tuple[str, float]]:
         """
-        Last.fm similar artists for the orbit view, as [(name, match), ...]
-        sorted by match. The Adventure Dial picks how far out to look:
+        Similar artists for the orbit view, as [(name, match), ...] sorted by
+        match. They come from Last.fm if it can be used, else from TIDAL, which
+        only ranks artists, so there match just reflects the order. The Adventure Dial picks how far out to look:
         Essential keeps the closest few, Adventurous skips past the obvious
-        neighbours. Results are cached per artist. Needs Last.fm.
+        neighbours. Results are cached per artist.
         """
-        if not self.has_lastfm or not artist_name:
+        if not artist_name:
             return []
         key = artist_name.lower()
         with self._similar_lock:
             cached = self._similar_cache.get(key)
         if cached is None:
-            cached = []
             try:
-                for sim in self._network.get_artist(artist_name).get_similar(limit=30):
-                    name = getattr(sim.item, "name", "") or ""
-                    if name and name.lower() != key:
-                        cached.append((name, float(sim.match)))
+                if self.uses_lastfm():
+                    found = [
+                        (getattr(sim.item, "name", "") or "", float(sim.match))
+                        for sim in self._network.get_artist(artist_name).get_similar(limit=30)
+                    ]
+                else:
+                    seed = self._find_tidal_artist(artist_name)
+                    similar = self._client.get_similar_artists(seed)[:30] if seed else []
+                    found = [
+                        (getattr(a, "name", "") or "", 1.0 - rank / len(similar))
+                        for rank, a in enumerate(similar)
+                    ]
+                cached = [(name, match) for name, match in found if name and name.lower() != key]
             except Exception as e:
                 log.debug("similar artists failed for %s: %s", artist_name, e)
                 return []  # don't cache failures, so a retry can succeed
@@ -130,15 +151,19 @@ class Recommender:
         return cached[:9]
 
     def artist_display_name(self, artist_name: str) -> str:
-        """Last.fm's spelling of an artist name (play counts are stored
-        lower-cased). Falls back to title case if Last.fm can't help."""
-        if self.has_lastfm:
-            try:
+        """The proper spelling of an artist name (play counts are stored
+        lower-cased), from Last.fm or TIDAL. Falls back to title case."""
+        try:
+            if self.uses_lastfm():
                 name = self._network.get_artist(artist_name).get_name(properly_capitalized=True)
-                if name:
-                    return name
-            except Exception as e:
-                log.debug("artist name lookup failed for %s: %s", artist_name, e)
+            else:
+                name = getattr(self._find_tidal_artist(artist_name), "name", "") or ""
+                if name.lower() != artist_name.lower():
+                    name = ""  # only a near match, so a different artist
+            if name:
+                return name
+        except Exception as e:
+            log.debug("artist name lookup failed for %s: %s", artist_name, e)
         return artist_name.title()
 
     # ── Recommendation queues ─────────────────────────────────────────────

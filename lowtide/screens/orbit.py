@@ -20,11 +20,6 @@ _MODE_LABELS = {
     DiscoveryMode.ADVENTUROUS: "Adventurous",
 }
 
-_NO_LASTFM = (
-    "Orbit needs Last.fm for similar-artist data. "
-    "Add a lastfm block to config.json (see the README) and restart."
-)
-
 _TRAIL_LEN = 5
 
 
@@ -37,8 +32,8 @@ def _arrange(nodes: list[OrbitNode]) -> list[OrbitNode]:
 
 class OrbitScreen(Widget):
     """
-    Artist similarity map: one artist in the centre, Last.fm similar artists
-    around it. Enter re-centres on the selected artist, so you can walk
+    Artist similarity map: one artist in the centre, similar artists from
+    Last.fm (or TIDAL, without Last.fm Pro) around it. Enter re-centres on the selected artist, so you can walk
     outward from somewhere familiar.
     """
 
@@ -79,6 +74,7 @@ class OrbitScreen(Widget):
         self._mode = DiscoveryMode.BALANCED
         self._trail: list[str] = []
         self._gen = 0
+        self._from_lastfm = True  # whether match is a real similarity score
 
     def compose(self) -> ComposeResult:
         yield Label("Orbit", id="orbit-heading")
@@ -94,9 +90,6 @@ class OrbitScreen(Widget):
 
     def on_mount(self) -> None:
         self.query_one(Orbit).focus()
-        if not self.app.recommender.has_lastfm:
-            self._status(f"[yellow]⚡ {_NO_LASTFM}[/yellow]")
-            return
         self._pick_start(self._start)
 
     # ── Loading ───────────────────────────────────────────────────────────
@@ -111,7 +104,7 @@ class OrbitScreen(Widget):
         if not name:
             top = self.app._play_count_store.top_artists(limit=1)
             if top:
-                # Play counts are stored lower-cased; ask Last.fm for the
+                # Play counts are stored lower-cased; look up the
                 # proper spelling so the centre label looks right.
                 name = self.app.recommender.artist_display_name(top[0][0])
         if not name:
@@ -133,19 +126,24 @@ class OrbitScreen(Widget):
 
     @work(thread=True, group="orbit-load")
     def _load(self, name: str, mode: DiscoveryMode, gen: int) -> None:
+        from_lastfm = self.app.recommender.uses_lastfm()
         similar = self.app.recommender.similar_artists(name, mode)
         plays = self.app._play_count_store.artist_plays()
         nodes = [
             OrbitNode(name=n, match=m, plays=plays.get(n.lower()) or None)
             for n, m in similar
         ]
-        self.app.call_from_thread(self._show, name, nodes, gen)
+        self.app.call_from_thread(self._show, name, nodes, gen, from_lastfm)
 
-    def _show(self, name: str, nodes: list[OrbitNode], gen: int) -> None:
+    def _show(self, name: str, nodes: list[OrbitNode], gen: int, from_lastfm: bool) -> None:
         if gen != self._gen:
             return  # the user has moved on since this was requested
+        self._from_lastfm = from_lastfm
         self.query_one(Orbit).set_orbit(name, _arrange(nodes))
-        self._status("" if nodes else f"[dim]Last.fm has no similar artists for {name}[/dim]")
+        if not nodes:
+            self._status(f"[dim]No similar artists found for {name}[/dim]")
+        else:
+            self._status("" if from_lastfm else "[dim]Similar artists from TIDAL, closest first[/dim]")
 
     # ── UI helpers ────────────────────────────────────────────────────────
 
@@ -172,7 +170,9 @@ class OrbitScreen(Widget):
             info.update("")
             return
         plays = f"{node.plays:,} plays" if node.plays else "no plays yet"
-        info.update(f"[b]{node.name}[/b]  ·  {round(node.match * 100)}% similar  ·  {plays}")
+        # TIDAL only ranks artists, so a percentage would be made up.
+        similar = f"{round(node.match * 100)}% similar  ·  " if self._from_lastfm else ""
+        info.update(f"[b]{node.name}[/b]  ·  {similar}{plays}")
 
     def on_orbit_activated(self, event: Orbit.Activated) -> None:
         self._go(event.node.name)

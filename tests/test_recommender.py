@@ -89,3 +89,62 @@ def test_other_lastfm_errors_are_checked_again(tmp_path):
     assert rec._fallback_nudge() is None
     network.status = "33"
     assert rec._fallback_nudge() == _LASTFM_PRO_NUDGE
+
+
+# ── With Last.fm Pro ─────────────────────────────────────────────────────
+
+
+NS = types.SimpleNamespace
+
+
+class ProArtist:
+    def __init__(self, name):
+        self.name = name
+
+    def get_name(self, properly_capitalized=False):
+        return self.name.upper()
+
+    def get_similar(self, limit=None):
+        return [NS(item=ProArtist("Lastfm Pick"), match=0.42)]
+
+    def get_top_tags(self, limit=None):
+        return []
+
+    def get_top_tracks(self, limit=None):
+        return [NS(item=NS(title="Hit"), weight=1)]
+
+
+class ProNetwork:
+    def get_artist(self, name):
+        return ProArtist(name)
+
+
+class ResolveOnlyClient:
+    """Fails the test if anything but Last.fm track resolution reaches TIDAL."""
+
+    def resolve_track(self, artist, title):
+        return make_track(1, title, artist)
+
+
+def test_lastfm_pro_is_used_for_ride_the_tide_and_orbit(tmp_path):
+    rec = Recommender(ProNetwork(), _store(tmp_path, hit=20), ResolveOnlyClient())
+    tracks, nudge = rec.build_ride_the_tide()
+    assert [(t.artist.name, t.name) for t in tracks] == [("Lastfm Pick", "Hit")]
+    assert nudge is None
+    assert rec.uses_lastfm()
+    assert rec.similar_artists("Seed") == [("Lastfm Pick", 0.42)]
+    assert rec.artist_display_name("seed") == "SEED"
+
+
+# ── Orbit data from TIDAL ────────────────────────────────────────────────
+
+
+def test_orbit_uses_tidal_without_lastfm_or_pro(tmp_path):
+    for network in (None, FakeNetwork("33")):
+        rec = Recommender(network, _store(tmp_path), FakeClient())
+        assert not rec.uses_lastfm()
+        similar = rec.similar_artists("seed")
+        assert [name for name, _ in similar] == ["Near", "Far"]  # not the seed itself
+        assert similar[0][1] > similar[1][1]
+        assert rec.artist_display_name("seed") == "Seed"
+        assert rec.artist_display_name("someone else") == "Someone Else"
