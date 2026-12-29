@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import types
 
+import pytest
+
 from lowtide.play_count_store import PlayCountStore
 from lowtide.recommender import _LASTFM_NUDGE, _LASTFM_PRO_NUDGE, Recommender
 
@@ -63,7 +65,7 @@ def test_ride_the_tide_uses_tidal_when_lastfm_needs_pro(tmp_path):
     network = FakeNetwork("33")
     rec = Recommender(network, _store(tmp_path, hit=20), FakeClient())
     tracks, nudge = rec.build_ride_the_tide()
-    assert _names(tracks) == ["Near 0", "Near 1", "Far 0", "Far 1"]
+    assert _names(tracks) == ["Near 0", "Far 0", "Near 1", "Far 1"]
     assert nudge == _LASTFM_PRO_NUDGE
     rec.build_ride_the_tide()
     assert network.calls == 1  # the refusal is remembered
@@ -148,3 +150,41 @@ def test_orbit_uses_tidal_without_lastfm_or_pro(tmp_path):
         assert similar[0][1] > similar[1][1]
         assert rec.artist_display_name("seed") == "Seed"
         assert rec.artist_display_name("someone else") == "Someone Else"
+
+
+# ── Tracks per artist in Ride the Tide ───────────────────────────────────
+
+
+class ThreeTracksClient(FakeClient):
+    def get_artist_top_tracks(self, artist, limit=20):
+        return [make_track(artist.id * 10 + i, f"{artist.name} {i}", artist.name) for i in range(3)]
+
+    def resolve_track(self, artist, title):
+        return make_track(1, title, artist)
+
+
+def _ride(source, tmp_path, n):
+    """Build from two similar artists with three tracks each."""
+    rec = Recommender(None, _store(tmp_path, hit=20), ThreeTracksClient())
+    if source == "tidal":
+        return _names(rec.build_ride_the_tide(n=n)[0])
+    candidates = {(a, f"{a} {i}"): score for a, score in (("Near", 0.9), ("Far", 0.5)) for i in range(3)}
+    return _names(rec._score_and_resolve(candidates, set(), n, per_artist=2))
+
+
+@pytest.mark.parametrize("source", ["tidal", "lastfm"])
+def test_ride_the_tide_limits_and_spaces_artists(tmp_path, source):
+    assert _ride(source, tmp_path, 4) == ["Near 0", "Far 0", "Near 1", "Far 1"]
+
+
+@pytest.mark.parametrize("source", ["tidal", "lastfm"])
+def test_ride_the_tide_goes_over_the_limit_to_fill_the_list(tmp_path, source):
+    assert _ride(source, tmp_path, 6) == ["Near 0", "Far 0", "Near 1", "Far 1", "Near 2", "Far 2"]
+
+
+def test_lastfm_ride_the_tide_asks_for_the_limit(tmp_path, monkeypatch):
+    rec = Recommender(ProNetwork(), _store(tmp_path, hit=20), ResolveOnlyClient())
+    seen = {}
+    monkeypatch.setattr(rec, "_score_and_resolve", lambda *a, **kw: seen.update(kw) or [])
+    rec.build_ride_the_tide()
+    assert seen == {"per_artist": 2}

@@ -51,7 +51,7 @@ A terminal UI client for [TIDAL](https://tidal.com), built with Python. Browse y
 ### Discovery and radio
 - **Track radio** – press `R` on any track to build a 25-track radio seeded from that track using Last.fm similarity data, artist tag matching, and your play history. Without Last.fm Pro, it plays other tracks by the same artist
 - **Genre Radio** – browse TIDAL's curated genre catalogue or type any Last.fm tag (e.g. `shoegaze`, `drum and bass`) to build a genre playlist. Without Last.fm Pro, it searches TIDAL for the genre instead
-- **Ride the Tide** – personalised recommendations from the sidebar, built from your overall listening history across TIDAL, Last.fm and Spotify, with no seed track needed. Uses Last.fm similarity data if you have Pro, and TIDAL's similar artists if not
+- **Ride the Tide** – personalised recommendations from the sidebar, built from your overall listening history across TIDAL, Last.fm and Spotify, with no seed track needed. Uses Last.fm similarity data if you have Pro, and TIDAL's similar artists if not. Plays up to two tracks per artist, spaced apart
 - **Adventure Dial** – press `D` in any radio or genre screen to set how far recommendations stray from what you already know:
   - *Essential* – close matches only, using a high similarity threshold and lighter novelty weighting
   - *Balanced* – the default, with a moderate pool of similar artists and standard novelty weighting
