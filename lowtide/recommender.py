@@ -29,6 +29,9 @@ _LASTFM_PRO_REQUIRED = "33"
 # How much a matching mood tag boosts a candidate's score
 _TAG_BOOST = 0.3
 
+# Most tracks by one artist in Ride the Tide, unless there's too little else
+_RIDE_TRACKS_PER_ARTIST = 2
+
 
 class DiscoveryMode(IntEnum):
     ESSENTIAL = 0
@@ -46,6 +49,17 @@ _MODE_PARAMS: dict[DiscoveryMode, dict] = {
 
 def _novelty(play_count: int) -> float:
     return 1.0 / (1.0 + math.log1p(play_count))
+
+
+def _space_artists(tracks: list[tuple[str, object]]) -> list:
+    """Order ranked (artist, track) pairs so that every artist's first track
+    comes before anyone's second, and so on. Returns the tracks."""
+    seen: dict[str, int] = {}
+    rounds = []
+    for artist, track in tracks:
+        rounds.append((seen.get(artist, 0), track))
+        seen[artist] = seen.get(artist, 0) + 1
+    return [track for _, track in sorted(rounds, key=lambda r: r[0])]
 
 
 def _artist_tags(lastfm_artist, limit: int = 5) -> set[str]:
@@ -353,7 +367,9 @@ class Recommender:
             except Exception as e:
                 log.debug("ride the tide: failed for artist %s: %s", artist_name, e)
 
-        return self._score_and_resolve(candidates, seed_tags, n, mode)
+        return self._score_and_resolve(
+            candidates, seed_tags, n, mode, per_artist=_RIDE_TRACKS_PER_ARTIST
+        )
 
     # ── Shared scoring + TIDAL resolution ────────────────────────────────
 
@@ -363,8 +379,11 @@ class Recommender:
         seed_tags: set[str],
         n: int,
         mode: DiscoveryMode = DiscoveryMode.BALANCED,
+        per_artist: int | None = None,
     ) -> list:
-        """Apply novelty weighting, sort, and resolve to TIDAL tracks."""
+        """Apply novelty weighting, sort, and resolve to TIDAL tracks. With
+        per_artist, limit each artist to that many tracks and space them apart,
+        going over the limit only if the list would come up short."""
         p = _MODE_PARAMS[mode]
         threshold = p["sim_threshold"]
         novelty_exp = p["novelty_mul"]
@@ -380,16 +399,34 @@ class Recommender:
 
         scored.sort(key=lambda x: -x[2])
 
-        results = []
-        max_attempts = n + 20
-        for a_name, t_name, _ in scored[:max_attempts]:
-            if len(results) >= n:
-                break
+        results: list[tuple[str, object]] = []
+        counts: dict[str, int] = {}
+        over_limit = []
+        attempts = n + 20
+
+        def resolve(a_name: str, t_name: str) -> None:
+            nonlocal attempts
+            attempts -= 1
             track = self._client.resolve_track(a_name, t_name)
             if track:
-                results.append(track)
+                results.append((a_name.lower(), track))
+                counts[a_name.lower()] = counts.get(a_name.lower(), 0) + 1
 
-        return results
+        for a_name, t_name, _ in scored:
+            if len(results) >= n or attempts <= 0:
+                break
+            if per_artist and counts.get(a_name.lower(), 0) >= per_artist:
+                over_limit.append((a_name, t_name))
+                continue
+            resolve(a_name, t_name)
+        for a_name, t_name in over_limit:
+            if len(results) >= n or attempts <= 0:
+                break
+            resolve(a_name, t_name)
+
+        if per_artist:
+            return _space_artists(results)
+        return [track for _, track in results]
 
     # ── Fallbacks (no Last.fm) ────────────────────────────────────────────
 
@@ -487,8 +524,14 @@ class Recommender:
                 novelty = _novelty(self._store.get(t)) ** p["novelty_mul"]
                 candidates.setdefault(t.id, (t, scores[artist_id] * novelty))
 
-        ranked = sorted(candidates.values(), key=lambda c: -c[1])
-        return [t for t, _ in ranked[:n]]
+        picked, over_limit = [], []
+        counts: dict[str, int] = {}
+        for t, _ in sorted(candidates.values(), key=lambda c: -c[1]):
+            artist = (getattr(getattr(t, "artist", None), "name", "") or "").lower()
+            counts[artist] = counts.get(artist, 0) + 1
+            within = counts[artist] <= _RIDE_TRACKS_PER_ARTIST
+            (picked if within else over_limit).append((artist, t))
+        return _space_artists((picked + over_limit)[:n])
 
     def _less_heard_tracks(self, top_artists: list[tuple[str, int]], n: int) -> list:
         results = []
